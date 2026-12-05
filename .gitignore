@@ -1,0 +1,4 @@
+.pio/
+build_log.txt
+.vscode/
+*.tmp
