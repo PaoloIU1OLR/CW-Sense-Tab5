@@ -22,6 +22,7 @@ struct AppSettings {
   uint8_t micChan = 3;      // 0 = il migliore, 1 = sinistro, 2 = destro, 3 = entrambi sommati
   bool demoSound = true;    // la demo si sente dall'altoparlante
   uint8_t bright = 140;
+  uint8_t rotMode = 0;      // 0 = automatica (giroscopio), 1 = orizzontale, 2 = verticale
 };
 
 static AppSettings S;
@@ -54,6 +55,7 @@ static void appKV(const String &k, const String &v) {
   else if (k == "MICCH") S.micChan = (uint8_t) constrain(v.toInt(), 0, 3);
   else if (k == "DEMOSND") S.demoSound = v.toInt() != 0;
   else if (k == "BRIGHT") S.bright = (uint8_t) constrain(v.toInt(), 3, 255);
+  else if (k == "ROT") S.rotMode = (uint8_t) constrain(v.toInt(), 0, 2);
 }
 
 inline void settingsLoad() {
@@ -76,8 +78,8 @@ inline bool settingsSave() {
   f.printf("# CW Sense %s - impostazioni / settings\n", APP_VERSION);
   if (S.callsign.length()) f.printf("CALL=%s\n", S.callsign.c_str());
   if (S.lang >= 0) f.printf("LANG=%s\n", S.lang == 1 ? "EN" : "IT");
-  f.printf("TONE=%u\nSENS=%u\nMICMAG=%u\nMICCH=%u\nDEMOSND=%d\nBRIGHT=%u\n",
-           S.toneSel, S.sens, S.micMag, S.micChan, S.demoSound ? 1 : 0, S.bright);
+  f.printf("TONE=%u\nSENS=%u\nMICMAG=%u\nMICCH=%u\nDEMOSND=%d\nBRIGHT=%u\nROT=%u\n",
+           S.toneSel, S.sens, S.micMag, S.micChan, S.demoSound ? 1 : 0, S.bright, S.rotMode);
   f.close();
   SD.remove(APP_CFG_PATH);
   return SD.rename(tmp, APP_CFG_PATH);

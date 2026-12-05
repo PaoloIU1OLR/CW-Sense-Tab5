@@ -22,8 +22,13 @@
 //  Versioni:
 //   0.1 (05/12/2026) prima versione: microfono, demo QSO a due stazioni, chat,
 //       scheda QSO, italiano/inglese.
+//   0.2 (05/12/2026) rotazione automatica dello schermo anche in verticale (richiesta
+//       dell'utente): disposizione dedicata (chat sopra, scheda del QSO sotto a due
+//       colonne, tasti su due righe); tasto "Rot." Auto / Orizzontale / Verticale.
 // =============================================================================
 #include <M5Unified.h>
+#include <Wire.h>   // citate qui perche' PlatformIO colleghi le librerie del core usate da M5GFX/M5Unified
+#include <SPI.h>
 #include <SD.h>
 #include "app_config.h"
 #include "settings.h"
@@ -56,7 +61,7 @@ static int btnHit(int x, int y) {
 }
 
 enum BtnId {
-  B_LISTEN = 1, B_DEMO, B_TONE, B_SENS, B_GAIN, B_CHAN, B_NEWQSO, B_CLEAR, B_CALL, B_LANG, B_BRIGHT, B_DOWN,
+  B_LISTEN = 1, B_DEMO, B_TONE, B_SENS, B_GAIN, B_CHAN, B_NEWQSO, B_CLEAR, B_CALL, B_LANG, B_BRIGHT, B_DOWN, B_ROT,
   B_KEY0 = 100, B_KDEL = 200, B_KOK, B_KCANCEL,
 };
 
@@ -81,11 +86,36 @@ static void textAt(const char *s, int x, int y, const lgfx::IFont *f, uint32_t f
 // ----------------------------------------------------------------------------
 //  Disposizione (orizzontale, 1280x720; ruotato di 180 gradi se capovolto)
 // ----------------------------------------------------------------------------
+// v0.2: misure calcolate da layout() secondo il verso dello schermo.
+//  Orizzontale (1280x720): chat a sinistra, scheda del QSO a destra, una riga di tasti.
+//  Verticale (720x1280): misure in una riga sotto la barra, chat sopra, scheda del QSO
+//  sotto (due colonne, una per stazione), tasti su due righe.
 static const int TOP_H = 56;
-static const int SCOPE_Y = 60, SCOPE_H = 58;
-static const int CHAT_X = 0, CHAT_Y = 122, CHAT_W = 860, CHAT_H = 520;
-static const int CARD_X = 866, CARD_Y = 60, CARD_W = 410, CARD_H = 582;
-static const int BAR_Y = 648, BAR_H = 66;
+static bool portrait = false;
+static int MET_X = 860, MET_Y = 4;              // misure (WPM, tono, SNR, livello)
+static int SCOPE_Y = 60, SCOPE_H = 58;
+static int CHAT_X = 0, CHAT_Y = 122, CHAT_W = 860, CHAT_H = 520;
+static int CARD_X = 866, CARD_Y = 60, CARD_W = 410, CARD_H = 582;
+static int BAR_Y = 648, BAR_H = 66, BAR_ROWS = 1;
+static int BUB_MAXW = 600;
+static void layout() {
+  portrait = SH > SW;
+  if (!portrait) {
+    MET_X = 860; MET_Y = 4;
+    SCOPE_Y = 60; SCOPE_H = 58;
+    CHAT_X = 0; CHAT_Y = 122; CHAT_W = 860; CHAT_H = 520;
+    CARD_X = 866; CARD_Y = 60; CARD_W = 410; CARD_H = 582;
+    BAR_Y = 648; BAR_H = 66; BAR_ROWS = 1;
+    BUB_MAXW = 600;
+  } else {
+    MET_X = 8; MET_Y = TOP_H + 2;
+    SCOPE_Y = 108; SCOPE_H = 54;
+    CHAT_X = 0; CHAT_Y = 166; CHAT_W = 720; CHAT_H = 704;
+    CARD_X = 0; CARD_Y = 874; CARD_W = 720; CARD_H = 248;
+    BAR_Y = 1128; BAR_H = 74; BAR_ROWS = 2;
+    BUB_MAXW = 560;
+  }
+}
 
 static M5Canvas chat(&M5.Display);
 static M5Canvas card(&M5.Display);
@@ -95,6 +125,10 @@ static bool sprOk = false;
 enum Screen { SCR_MAIN, SCR_KEYPAD };
 static Screen screen = SCR_MAIN;
 static uint8_t curRot = 1;
+static void makeSprites();
+static void applyRotation(bool redraw);
+static void drawMain();
+static void drawKeypad();
 
 // ----------------------------------------------------------------------------
 //  Cuffie / altoparlante (da TABSdr e Suite v2.39): con le cuffie inserite
@@ -165,7 +199,7 @@ static void drawTopBar() {
   uint32_t sc = audio::source() == audio::SRC_MIC ? Col::OK : audio::source() == audio::SRC_DEMO ? Col::WARN : Col::DIM;
   D.fillRoundRect(270, 12, 140, 32, 8, sc);
   textAt(st, 340, 28, &fonts::FreeSansBold9pt7b, Col::BG, sc, textdatum_t::middle_center);
-  textAt(statusMsg, 424, 28, &fonts::FreeSans9pt7b, statusCol, Col::PANEL, textdatum_t::middle_left);
+  if (!portrait) textAt(statusMsg, 424, 28, &fonts::FreeSans9pt7b, statusCol, Col::PANEL, textdatum_t::middle_left);
   // batteria e cuffie
   char b[32];
   int lvl = M5.Power.getBatteryLevel();
@@ -175,22 +209,25 @@ static void drawTopBar() {
 
 // misure del segnale (aggiornate spesso, solo questa parte)
 static void drawMeters() {
-  D.fillRect(860, 4, 300, TOP_H - 8, Col::PANEL);
+  uint32_t bg = portrait ? Col::BG : Col::PANEL;
+  int mw = portrait ? SW - 16 : 300, mh = portrait ? 46 : TOP_H - 8;
+  D.fillRect(MET_X, MET_Y, mw, mh, bg);
   char t[48];
   if (audio::source() != audio::SRC_NONE) {
     snprintf(t, sizeof(t), "%2.0f WPM  %4.0f Hz  %s", dec.wpm(), dec.toneHz(), dec.squelched() ? "--" : "");
-    textAt(t, 870, 18, &fonts::FreeSansBold9pt7b, Col::TEXT, Col::PANEL, textdatum_t::middle_left);
+    textAt(t, MET_X + 10, MET_Y + 14, &fonts::FreeSansBold9pt7b, Col::TEXT, bg, textdatum_t::middle_left);
     float snr = dec.snrDb();
     snprintf(t, sizeof(t), "SNR %2.0f dB", snr);
-    textAt(t, 870, 40, &fonts::FreeSans9pt7b, snr > 12 ? Col::OK : (snr > 6 ? Col::WARN : Col::DIM), Col::PANEL, textdatum_t::middle_left);
+    textAt(t, MET_X + 10, MET_Y + 36, &fonts::FreeSans9pt7b, snr > 12 ? Col::OK : (snr > 6 ? Col::WARN : Col::DIM), bg, textdatum_t::middle_left);
     // livello del microfono (barra)
     if (audio::source() == audio::SRC_MIC) {
       float pk = audio::micPeak;
       int w = (int) (pk * 3.0f * 120); if (w > 120) w = 120;
-      D.drawRect(990, 34, 122, 12, Col::BORDER);
-      D.fillRect(991, 35, w, 10, pk > 0.30f ? Col::ERR : (pk > 0.02f ? Col::OK : Col::DIM));
+      D.drawRect(MET_X + 130, MET_Y + 30, 122, 12, Col::BORDER);
+      D.fillRect(MET_X + 131, MET_Y + 31, w, 10, pk > 0.30f ? Col::ERR : (pk > 0.02f ? Col::OK : Col::DIM));
     }
   }
+  if (portrait) textAt(statusMsg, MET_X + 270, MET_Y + 24, &fonts::FreeSans9pt7b, statusCol, bg, textdatum_t::middle_left);
 }
 
 // ----------------------------------------------------------------------------
@@ -230,7 +267,7 @@ static BubbleHit hits[brain::MAXM];
 static int nHits = 0;
 static const lgfx::IFont *CHAT_FONT = &fonts::FreeSansBold12pt7b;
 static const lgfx::IFont *HDR_FONT = &fonts::FreeSans9pt7b;
-static const int BUB_MAXW = 600, BUB_PAD = 12, LINE_H = 30, HDR_H = 22, BUB_GAP = 10;
+static const int BUB_PAD = 12, LINE_H = 30, HDR_H = 22, BUB_GAP = 10;
 
 static uint32_t wordColor(const brain::Word &w) {
   switch (w.kind) {
@@ -385,9 +422,54 @@ static void drawStationCard(int s, int y0) {
   }
 }
 
+// verticale: le due stazioni affiancate, una colonna ciascuna
+static void drawStationColumn(int s, int x0, int w) {
+  const brain::Station &S2 = br.st[s];
+  uint32_t ac = s == 0 ? Col::ACCENT : Col::ACCENT2;
+  card.fillRoundRect(x0, 40, w, CARD_H - 44, 12, Col::PANEL);
+  card.drawRoundRect(x0, 40, w, CARD_H - 44, 12, ac);
+  card.setFont(&fonts::FreeSansBold9pt7b); card.setTextDatum(textdatum_t::top_left); card.setTextColor(ac, Col::PANEL);
+  card.drawString(s == 0 ? T("< SINISTRA", "< LEFT") : T("DESTRA >", "RIGHT >"), x0 + 12, 48);
+  const brain::Field *F[5] = {&S2.call, &S2.name, &S2.qth, &S2.rst, &S2.ref};
+  const char *L[5] = {T("Nom.", "Call"), T("Nome", "Name"), "QTH", "RST", T("Rif.", "Ref.")};
+  uint32_t C[5] = {Col::CALL, Col::INFO, Col::INFO, Col::RST, Col::REF};
+  int y = 72;
+  for (int i = 0; i < 5; i++) {
+    card.setFont(HDR_FONT); card.setTextDatum(textdatum_t::top_left); card.setTextColor(Col::DIM, Col::PANEL);
+    card.drawString(L[i], x0 + 12, y + 6);
+    card.setFont(&fonts::FreeSansBold12pt7b); card.setTextColor(F[i]->n ? C[i] : Col::BORDER, Col::PANEL);
+    card.drawString(F[i]->n ? F[i]->v : "-", x0 + 70, y + 2);
+    if (F[i]->n) {
+      char c[8]; snprintf(c, sizeof(c), "%d%%", F[i]->conf());
+      card.setFont(HDR_FONT); card.setTextDatum(textdatum_t::top_right);
+      card.setTextColor(F[i]->conf() >= 80 ? Col::OK : (F[i]->conf() >= 55 ? Col::WARN : Col::DIM), Col::PANEL);
+      card.drawString(c, x0 + w - 10, y + 6);
+    }
+    y += 34;
+  }
+}
+
 static void drawCard() {
   if (!sprOk) return;
   card.fillScreen(Col::BG);
+  if (portrait) {
+    card.setFont(&fonts::FreeSansBold12pt7b); card.setTextDatum(textdatum_t::top_left); card.setTextColor(Col::TEXT, Col::BG);
+    card.drawString("QSO", 12, 8);
+    const char *ph = br.phaseName(langEn());
+    card.setFont(&fonts::FreeSansBold9pt7b);
+    int pw = card.textWidth(ph) + 24;
+    uint32_t pc = br.phase == brain::PH_BYE ? Col::OK : (br.phase == brain::PH_EXCH ? Col::INFO : (br.phase == brain::PH_NONE ? Col::BORDER : Col::ACCENT));
+    card.fillRoundRect(80, 6, pw, 28, 8, pc);
+    card.setTextDatum(textdatum_t::middle_center); card.setTextColor(Col::BG, pc);
+    card.drawString(ph, 80 + pw / 2, 20);
+    card.setFont(HDR_FONT); card.setTextDatum(textdatum_t::top_right); card.setTextColor(Col::DIM, Col::BG);
+    card.drawString(T("tocca un fumetto per spostarlo", "tap a bubble to move it"), CARD_W - 10, 12);
+    int w = (CARD_W - 24) / 2;
+    drawStationColumn(0, 8, w);
+    drawStationColumn(1, 16 + w, w);
+    card.pushSprite(CARD_X, CARD_Y);
+    return;
+  }
   card.setFont(&fonts::FreeSansBold12pt7b); card.setTextDatum(textdatum_t::top_left); card.setTextColor(Col::TEXT, Col::BG);
   card.drawString("QSO", 12, 8);
   const char *ph = br.phaseName(langEn());
@@ -415,25 +497,30 @@ static void drawCard() {
 static void drawBar() {
   D.fillRect(0, BAR_Y - 4, SW, SH - BAR_Y + 4, Col::BG);
   btnReset();
-  const int n = 11, gap = 6;
-  int w = (SW - 12 - gap * (n - 1)) / n, x = 6, h = BAR_H - 6, y = BAR_Y;
+  const int n = 12, gap = 6;
+  int perRow = (n + BAR_ROWS - 1) / BAR_ROWS;
+  int w = (SW - 12 - gap * (perRow - 1)) / perRow, x = 6, h = BAR_H - 6, y = BAR_Y;
+  int col = 0;
+  // dopo ogni tasto: avanti nella riga, o a capo sulla riga successiva
+  auto next = [&]() { x += w + gap; if (++col >= perRow) { col = 0; x = 6; y += BAR_H; } };
   char t[32];
   bool listening = audio::source() == audio::SRC_MIC;
-  button(B_LISTEN, x, y, w, h, listening ? T("Ferma", "Stop") : T("Ascolta", "Listen"), listening); x += w + gap;
-  button(B_DEMO, x, y, w, h, "Demo", audio::source() == audio::SRC_DEMO); x += w + gap;
+  button(B_LISTEN, x, y, w, h, listening ? T("Ferma", "Stop") : T("Ascolta", "Listen"), listening); next();
+  button(B_DEMO, x, y, w, h, "Demo", audio::source() == audio::SRC_DEMO); next();
   if (S.toneSel == 0) snprintf(t, sizeof(t), T("Tono Auto", "Tone Auto")); else snprintf(t, sizeof(t), T("Tono %d", "Tone %d"), TONE_SEL_HZ[S.toneSel]);
-  button(B_TONE, x, y, w, h, t); x += w + gap;
+  button(B_TONE, x, y, w, h, t); next();
   snprintf(t, sizeof(t), T("Sens. %d", "Sens. %d"), S.sens);
-  button(B_SENS, x, y, w, h, t); x += w + gap;
+  button(B_SENS, x, y, w, h, t); next();
   snprintf(t, sizeof(t), T("Mic x%d", "Mic x%d"), S.micMag);
-  button(B_GAIN, x, y, w, h, t); x += w + gap;
+  button(B_GAIN, x, y, w, h, t); next();
   static const char *CH_IT[4] = {"Mic migliore", "Mic sinistro", "Mic destro", "Mic entrambi"};
   static const char *CH_EN[4] = {"Best mic", "Left mic", "Right mic", "Both mics"};
-  button(B_CHAN, x, y, w, h, langEn() ? CH_EN[S.micChan] : CH_IT[S.micChan]); x += w + gap;
-  button(B_NEWQSO, x, y, w, h, T("Nuovo QSO", "New QSO")); x += w + gap;
-  button(B_CLEAR, x, y, w, h, T("Pulisci", "Clear")); x += w + gap;
-  button(B_CALL, x, y, w, h, S.callsign.length() ? S.callsign.c_str() : T("Mio nom.", "My call")); x += w + gap;
-  button(B_BRIGHT, x, y, w, h, T("Lumin.", "Bright")); x += w + gap;
+  button(B_CHAN, x, y, w, h, langEn() ? CH_EN[S.micChan] : CH_IT[S.micChan]); next();
+  button(B_NEWQSO, x, y, w, h, T("Nuovo QSO", "New QSO")); next();
+  button(B_CLEAR, x, y, w, h, T("Pulisci", "Clear")); next();
+  button(B_CALL, x, y, w, h, S.callsign.length() ? S.callsign.c_str() : T("Mio nom.", "My call")); next();
+  button(B_BRIGHT, x, y, w, h, T("Lumin.", "Bright")); next();
+  button(B_ROT, x, y, w, h, S.rotMode == 0 ? T("Rot. Auto", "Rot. Auto") : (S.rotMode == 1 ? T("Orizz.", "Landsc.") : T("Vert.", "Portrait"))); next();
   button(B_LANG, x, y, w, h, langEn() ? "EN" : "IT");
 }
 
@@ -459,10 +546,11 @@ static void drawKeypad() {
   btnReset();
   textAt(T("Il tuo nominativo (evidenziato e usato per le deduzioni)", "Your callsign (highlighted and used for deductions)"), SW / 2, 40,
          &fonts::FreeSansBold12pt7b, Col::TEXT, Col::BG, textdatum_t::middle_center);
-  D.fillRoundRect(340, 80, 600, 70, 12, Col::PANEL2);
-  D.drawRoundRect(340, 80, 600, 70, 12, Col::ACCENT);
+  D.fillRoundRect(SW / 2 - 300, 80, 600, 70, 12, Col::PANEL2);
+  D.drawRoundRect(SW / 2 - 300, 80, 600, 70, 12, Col::ACCENT);
   textAt(kpBuf[0] ? kpBuf : "_", SW / 2, 115, &fonts::FreeSansBold24pt7b, Col::CALL, Col::PANEL2, textdatum_t::middle_center);
-  const int kw = 104, kh = 86, gap = 10;
+  const int gap = 10, kh = 86;
+  const int kw = (SW - 40 - 9 * gap) / 10 > 104 ? 104 : (SW - 40 - 9 * gap) / 10;
   for (int r = 0; r < 4; r++) {
     int len = strlen(KP_ROWS[r]);
     int x0 = (SW - (len * kw + (len - 1) * gap)) / 2;
@@ -471,21 +559,22 @@ static void drawKeypad() {
       button(B_KEY0 + (uint8_t) KP_ROWS[r][c], x0 + c * (kw + gap), 176 + r * (kh + gap), kw, kh, l);
     }
   }
-  button(B_KDEL, 160, 176 + 4 * (kh + gap), 260, kh, T("Cancella", "Delete"));
-  button(B_KCANCEL, 510, 176 + 4 * (kh + gap), 260, kh, T("Annulla", "Cancel"));
-  button(B_KOK, 860, 176 + 4 * (kh + gap), 260, kh, "OK", true);
+  int bw3 = (SW - 80) / 3 > 260 ? 260 : (SW - 80) / 3, bx3 = (SW - 3 * bw3 - 40) / 2;
+  button(B_KDEL, bx3, 176 + 4 * (kh + gap), bw3, kh, T("Cancella", "Delete"));
+  button(B_KCANCEL, bx3 + bw3 + 20, 176 + 4 * (kh + gap), bw3, kh, T("Annulla", "Cancel"));
+  button(B_KOK, bx3 + 2 * (bw3 + 20), 176 + 4 * (kh + gap), bw3, kh, "OK", true);
 }
 
 static void keypadTouch(int id) {
   if (id >= B_KEY0 && id < B_KEY0 + 100) {
     size_t l = strlen(kpBuf);
     if (l < sizeof(kpBuf) - 1) { kpBuf[l] = (char) (id - B_KEY0); kpBuf[l + 1] = 0; }
-    D.fillRoundRect(342, 82, 596, 66, 11, Col::PANEL2);
+    D.fillRoundRect(SW / 2 - 298, 82, 596, 66, 11, Col::PANEL2);
     textAt(kpBuf, SW / 2, 115, &fonts::FreeSansBold24pt7b, Col::CALL, Col::PANEL2, textdatum_t::middle_center);
   } else if (id == B_KDEL) {
     size_t l = strlen(kpBuf);
     if (l) kpBuf[l - 1] = 0;
-    D.fillRoundRect(342, 82, 596, 66, 11, Col::PANEL2);
+    D.fillRoundRect(SW / 2 - 298, 82, 596, 66, 11, Col::PANEL2);
     textAt(kpBuf[0] ? kpBuf : "_", SW / 2, 115, &fonts::FreeSansBold24pt7b, Col::CALL, Col::PANEL2, textdatum_t::middle_center);
   } else if (id == B_KOK) {
     S.callsign = kpBuf;
@@ -528,6 +617,7 @@ static void mainTouch(const TouchDetail &t) {
         int i = 0; while (i < 5 && L[i] <= S.bright + 1) i++;
         S.bright = L[i % 5]; D.setBrightness(S.bright); markDirty(); break;
       }
+      case B_ROT: S.rotMode = (S.rotMode + 1) % 3; markDirty(); applyRotation(true); break;
       case B_LANG: langEn() = !langEn(); S.lang = langEn() ? 1 : 0; markDirty(); drawMain(); break;
       default: break;
     }
@@ -579,14 +669,32 @@ static void touchTask(void *) {
   }
 }
 
-// rotazione: solo orizzontale, dritto o capovolto (giroscopio)
+// rotazione dal giroscopio/accelerometro (BMI270), stessa regola di Suite e TABSdr:
+// 1 = orizzontale dritto, 3 = orizzontale capovolto, 0 / 2 = verticale
 static uint8_t imuRot(uint8_t current) {
   if (!M5.Imu.isEnabled()) return current;
   M5.Imu.update();
   auto d = M5.Imu.getImuData();
   float ax = d.accel.x, ay = d.accel.y;
-  if (fabsf(ax) < 0.5f || fabsf(ax) < fabsf(ay)) return current;
-  return ax > 0 ? 3 : 1;
+  if (fabsf(ax) < 0.5f && fabsf(ay) < 0.5f) return current;   // quasi in piano: resta com'e'
+  if (fabsf(ax) > fabsf(ay)) return (ax > 0) ? 3 : 1;
+  return (ay > 0) ? 0 : 2;
+}
+// verso voluto: automatico, oppure fisso orizzontale / verticale
+static uint8_t wantedRot() {
+  if (S.rotMode == 1) return (curRot == 3) ? 3 : 1;
+  if (S.rotMode == 2) return (curRot == 0 || curRot == 2) ? curRot : 0;
+  return imuRot(curRot);
+}
+static void applyRotation(bool redraw) {
+  curRot = wantedRot();
+  D.setRotation(curRot);
+  SW = D.width(); SH = D.height();
+  bool wasPortrait = portrait;
+  layout();
+  if (wasPortrait != portrait || !sprOk) makeSprites();
+  chatScroll = 0;
+  if (redraw) { if (screen == SCR_KEYPAD) drawKeypad(); else drawMain(); }
 }
 
 // ----------------------------------------------------------------------------
@@ -606,6 +714,12 @@ static void pumpAudio() {
   br.tick(millis(), dec.silenceMs(), dec.wordGapMs());
 }
 
+static void makeSprites() {
+  chat.deleteSprite(); card.deleteSprite(); scope.deleteSprite();
+  sprOk = chat.createSprite(CHAT_W, CHAT_H) && card.createSprite(CARD_W, CARD_H) && scope.createSprite(CHAT_W, SCOPE_H);
+  if (!sprOk) Serial.println("[ui] sprite non creati: memoria insufficiente");
+}
+
 static void drawSplash() {
   D.fillScreen(Col::BG);
   textAt(APP_NAME, SW / 2, SH / 2 - 70, &fonts::FreeSansBold24pt7b, Col::ACCENT, Col::BG, textdatum_t::middle_center);
@@ -623,17 +737,17 @@ void setup() {
   delay(100);
   Serial.println("CW Sense " APP_VERSION);
   settingsLoad();
-  for (int i = 0; i < 5; i++) { curRot = imuRot(curRot); delay(20); }
-  D.setRotation(curRot);
-  SW = D.width(); SH = D.height();
-  D.setBrightness(S.bright);
-  drawSplash();
-
   chat.setColorDepth(16); chat.setPsram(true);
   card.setColorDepth(16); card.setPsram(true);
   scope.setColorDepth(16); scope.setPsram(true);
-  sprOk = chat.createSprite(CHAT_W, CHAT_H) && card.createSprite(CARD_W, CARD_H) && scope.createSprite(CHAT_W, SCOPE_H);
-  if (!sprOk) Serial.println("[ui] sprite non creati: memoria insufficiente");
+  if (S.rotMode == 0) for (int i = 0; i < 5; i++) { curRot = imuRot(curRot); delay(20); }
+  else curRot = wantedRot();
+  D.setRotation(curRot);
+  SW = D.width(); SH = D.height();
+  layout();
+  makeSprites();
+  D.setBrightness(S.bright);
+  drawSplash();
 
   M5.Speaker.begin();
   M5.Speaker.setVolume(170);
@@ -687,9 +801,9 @@ void loop() {
   static uint8_t pendRot = 255; static int pendCnt = 0;
   if (now - lastImu > 150) {
     lastImu = now;
-    uint8_t r = imuRot(curRot);
+    uint8_t r = wantedRot();
     if (r == curRot) pendCnt = 0;
-    else if (r == pendRot) { if (++pendCnt >= 4) { curRot = r; pendCnt = 0; D.setRotation(curRot); drawMain(); } }
+    else if (r == pendRot) { if (++pendCnt >= 4) { pendCnt = 0; applyRotation(true); } }   // stabile ~0,6 s
     else { pendRot = r; pendCnt = 1; }
   }
   if (settingsDirty && now - settingsDirtyAt > 3000) { settingsDirty = false; settingsSave(); }
