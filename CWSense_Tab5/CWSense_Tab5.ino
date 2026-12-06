@@ -25,6 +25,11 @@
 //   0.2 (05/12/2026) rotazione automatica dello schermo anche in verticale (richiesta
 //       dell'utente): disposizione dedicata (chat sopra, scheda del QSO sotto a due
 //       colonne, tasti su due righe); tasto "Rot." Auto / Orizzontale / Verticale.
+//   0.3 (06/12/2026) schermata d'avvio con il cervello-rete neurale (splash_image.h);
+//       fumetti piu' compatti (se ne vedono di piu') e mai con testo che esce; barra di
+//       scorrimento della chat; tasto "Salva" che scrive il QSO in un file di testo su SD
+//       (/cwsense/qso_AAAAMMGG_HHMM.txt, solo chi trasmette e il testo); il proprio
+//       nominativo si imposta toccandolo nella scheda del QSO (non piu' nei tasti).
 // =============================================================================
 #include <M5Unified.h>
 #include <Wire.h>   // citate qui perche' PlatformIO colleghi le librerie del core usate da M5GFX/M5Unified
@@ -35,6 +40,7 @@
 #include "cw_decoder.h"
 #include "cw_brain.h"
 #include "mic_audio.h"
+#include "splash_image.h"
 #include "freertos/queue.h"
 
 static auto &D = M5.Display;
@@ -61,7 +67,7 @@ static int btnHit(int x, int y) {
 }
 
 enum BtnId {
-  B_LISTEN = 1, B_DEMO, B_TONE, B_SENS, B_GAIN, B_CHAN, B_NEWQSO, B_CLEAR, B_CALL, B_LANG, B_BRIGHT, B_DOWN, B_ROT,
+  B_LISTEN = 1, B_DEMO, B_TONE, B_SENS, B_GAIN, B_CHAN, B_NEWQSO, B_CLEAR, B_CALL, B_LANG, B_BRIGHT, B_DOWN, B_ROT, B_SAVE,
   B_KEY0 = 100, B_KDEL = 200, B_KOK, B_KCANCEL,
 };
 
@@ -149,6 +155,8 @@ static bool settingsDirty = false;
 static uint32_t settingsDirtyAt = 0;
 static void markDirty() { settingsDirty = true; settingsDirtyAt = millis(); }
 static int chatScroll = 0;          // pixel di scorrimento verso il passato (0 = in fondo)
+static int chatTotalH = 0;          // altezza di tutti i fumetti (per la barra e il limite)
+static int myCallX = -1, myCallY = 0, myCallW = 0;   // zona del proprio nominativo (scheda QSO)
 static uint32_t chatDrawnVer = 0xFFFFFFFF, cardDrawnVer = 0xFFFFFFFF;
 static char statusMsg[80] = "";
 static uint32_t statusCol = Col::DIM;
@@ -267,7 +275,8 @@ static BubbleHit hits[brain::MAXM];
 static int nHits = 0;
 static const lgfx::IFont *CHAT_FONT = &fonts::FreeSansBold12pt7b;
 static const lgfx::IFont *HDR_FONT = &fonts::FreeSans9pt7b;
-static const int BUB_PAD = 12, LINE_H = 30, HDR_H = 22, BUB_GAP = 10;
+// v0.3: fumetti piu' compatti (richiesta dell'utente: troppo distanziati, se ne vedevano pochi)
+static const int BUB_PAD = 8, LINE_H = 27, HDR_H = 18, BUB_GAP = 4;
 
 static uint32_t wordColor(const brain::Word &w) {
   switch (w.kind) {
@@ -289,7 +298,11 @@ static int layoutText(brain::Msg &g, int x0, int y0, int maxW, bool draw, int *u
   chat.setFont(CHAT_FONT);
   int spaceW = chat.textWidth(" ");
   int x = 0, lines = 1, maxLine = 0;
-  auto put = [&](const char *t, uint32_t col, bool underline) {
+  auto put = [&](const char *t0, uint32_t col, bool underline) {
+    // una parola piu' larga del fumetto si accorcia (v0.3)
+    char t[48];
+    strlcpy(t, t0, sizeof(t));
+    while (strlen(t) > 2 && chat.textWidth(t) > maxW) t[strlen(t) - 1] = 0;
     int w = chat.textWidth(t);
     if (x > 0 && x + w > maxW) { lines++; x = 0; }
     if (draw) {
@@ -316,7 +329,7 @@ static int layoutText(brain::Msg &g, int x0, int y0, int maxW, bool draw, int *u
 static int bubbleHeight(brain::Msg &g, int *textW) {
   if (g.divider) return 34;
   int lines = layoutText(g, 0, 0, BUB_MAXW - 2 * BUB_PAD, false, textW, 0);
-  return HDR_H + lines * LINE_H + 2 * BUB_PAD - 4 + (g.qsoStart ? 34 : 0);
+  return HDR_H + lines * LINE_H + 2 * BUB_PAD - 2 + (g.qsoStart ? 34 : 0);
 }
 
 static void drawDivider(int y, const char *txt) {
@@ -342,17 +355,6 @@ static void drawChat() {
     if (g.divider) { drawDivider(y, T("nuovo QSO", "new QSO")); y -= BUB_GAP; continue; }
     int by = y;
     if (g.qsoStart) { drawDivider(by, T("nuovo QSO", "new QSO")); by += 34; }
-    int bw = tw + 2 * BUB_PAD;
-    if (bw < 170) bw = 170;
-    int bh = h - (g.qsoStart ? 34 : 0);
-    int bx;
-    uint32_t bg, border, hdrCol;
-    if (g.side == 0) { bx = 12; bg = 0x14283A; border = Col::ACCENT; hdrCol = Col::ACCENT; }
-    else if (g.side == 1) { bx = CHAT_W - 12 - bw; bg = 0x33230F; border = Col::ACCENT2; hdrCol = Col::ACCENT2; }
-    else { bx = (CHAT_W - bw) / 2; bg = Col::PANEL; border = Col::BORDER; hdrCol = Col::DIM; }
-    chat.fillRoundRect(bx, by, bw, bh, 14, bg);
-    chat.drawRoundRect(bx, by, bw, bh, 14, border);
-    if (g.open) chat.drawRoundRect(bx + 1, by + 1, bw - 2, bh - 2, 13, border);
     // intestazione: chi trasmette e quanto ne siamo sicuri
     char hdr[64];
     const char *who = g.speaker[0] ? g.speaker : (g.side >= 0 && br.st[g.side].call.n ? br.st[g.side].call.v : "?");
@@ -363,10 +365,29 @@ static void drawChat() {
       char f[32]; snprintf(f, sizeof(f), "   %.0f Hz  %.0f WPM", g.tone(), g.wpm());
       strlcat(hdr, f, sizeof(hdr));
     }
+    // v0.3: il fumetto e' largo quanto il piu' largo tra testo e intestazione (prima solo il
+    // testo: sui passaggi corti, es. "73 TU", l'intestazione usciva dal fumetto)
+    chat.setFont(HDR_FONT);
+    int hw = chat.textWidth(hdr);
+    int bw = (tw > hw ? tw : hw) + 2 * BUB_PAD;
+    if (bw < 120) bw = 120;
+    if (bw > CHAT_W - 24) bw = CHAT_W - 24;
+    int bh = h - (g.qsoStart ? 34 : 0);
+    int bx;
+    uint32_t bg, border, hdrCol;
+    if (g.side == 0) { bx = 12; bg = 0x14283A; border = Col::ACCENT; hdrCol = Col::ACCENT; }
+    else if (g.side == 1) { bx = CHAT_W - 12 - bw; bg = 0x33230F; border = Col::ACCENT2; hdrCol = Col::ACCENT2; }
+    else { bx = (CHAT_W - bw) / 2; bg = Col::PANEL; border = Col::BORDER; hdrCol = Col::DIM; }
+    chat.fillRoundRect(bx, by, bw, bh, 14, bg);
+    chat.drawRoundRect(bx, by, bw, bh, 14, border);
+    if (g.open) chat.drawRoundRect(bx + 1, by + 1, bw - 2, bh - 2, 13, border);
+    // tutto quello che segue resta dentro il fumetto (anche una parola lunghissima)
+    chat.setClipRect(bx + 2, by + 2, bw - 4, bh - 4);
     chat.setFont(HDR_FONT); chat.setTextDatum(textdatum_t::top_left); chat.setTextColor(hdrCol, bg);
-    chat.drawString(hdr, bx + BUB_PAD, by + 7);
+    chat.drawString(hdr, bx + BUB_PAD, by + 4);
     int dummy;
-    layoutText(g, bx + BUB_PAD, by + HDR_H + 4, BUB_MAXW - 2 * BUB_PAD, true, &dummy, bg);
+    layoutText(g, bx + BUB_PAD, by + HDR_H + 2, BUB_MAXW - 2 * BUB_PAD, true, &dummy, bg);
+    chat.clearClipRect();
     if (nHits < brain::MAXM && by < CHAT_H && by + bh > 0) hits[nHits++] = { (int16_t) bx, (int16_t) (by + CHAT_Y), (int16_t) bw, (int16_t) bh, (int16_t) i };
     y -= BUB_GAP;
   }
@@ -374,6 +395,20 @@ static void drawChat() {
     chat.setFont(&fonts::FreeSans12pt7b); chat.setTextDatum(textdatum_t::middle_center); chat.setTextColor(Col::DIM, Col::BG);
     chat.drawString(T("Premi Ascolta e avvicina il Tab5 all'altoparlante della radio,", "Press Listen and hold the Tab5 near the radio's speaker,"), CHAT_W / 2, CHAT_H / 2 - 20);
     chat.drawString(T("oppure prova la Demo.", "or try the Demo."), CHAT_W / 2, CHAT_H / 2 + 14);
+  }
+  // v0.3: barra di scorrimento (quanto c'e' sopra e sotto quello che si vede)
+  {
+    int total = 6;
+    for (int i = 0; i < br.count; i++) { int tw2; total += bubbleHeight(br.at(i), &tw2) + BUB_GAP; }
+    chatTotalH = total;
+    if (total > CHAT_H) {
+      int barH = CHAT_H * CHAT_H / total; if (barH < 30) barH = 30;
+      int maxScroll = total - CHAT_H;
+      int sc = chatScroll > maxScroll ? maxScroll : chatScroll;
+      int barY = (CHAT_H - barH) - (int) ((long) (CHAT_H - barH) * sc / maxScroll);
+      chat.fillRoundRect(CHAT_W - 6, 2, 4, CHAT_H - 4, 2, Col::PANEL);
+      chat.fillRoundRect(CHAT_W - 6, barY, 4, barH, 2, Col::DIM);
+    }
   }
   if (chatScroll > 0) {   // si sta guardando il passato: tasto per tornare in fondo
     chat.fillRoundRect(CHAT_W - 70, CHAT_H - 62, 56, 50, 12, Col::ACCENT_D);
@@ -422,6 +457,21 @@ static void drawStationCard(int s, int y0) {
   }
 }
 
+// v0.3: il proprio nominativo in alto a destra nella scheda del QSO; toccandolo si cambia.
+// Serve al motore: il proprio nominativo viene evidenziato in arancione, corretto anche se
+// decodificato con un errore e riconosciuto quando qualcuno chiama proprio te.
+static void drawMyCall() {
+  char t[40];
+  snprintf(t, sizeof(t), "%s %s", T("Io:", "Me:"), S.callsign.length() ? S.callsign.c_str() : T("tocca per inserire", "tap to set"));
+  card.setFont(&fonts::FreeSansBold9pt7b);
+  int w = card.textWidth(t) + 20;
+  card.fillRoundRect(CARD_W - w - 8, 6, w, 28, 8, Col::PANEL2);
+  card.drawRoundRect(CARD_W - w - 8, 6, w, 28, 8, Col::MYCALL);
+  card.setTextDatum(textdatum_t::middle_center); card.setTextColor(Col::MYCALL, Col::PANEL2);
+  card.drawString(t, CARD_W - w / 2 - 8, 20);
+  myCallX = CARD_X + CARD_W - w - 8; myCallY = CARD_Y + 6; myCallW = w;
+}
+
 // verticale: le due stazioni affiancate, una colonna ciascuna
 static void drawStationColumn(int s, int x0, int w) {
   const brain::Station &S2 = br.st[s];
@@ -462,8 +512,7 @@ static void drawCard() {
     card.fillRoundRect(80, 6, pw, 28, 8, pc);
     card.setTextDatum(textdatum_t::middle_center); card.setTextColor(Col::BG, pc);
     card.drawString(ph, 80 + pw / 2, 20);
-    card.setFont(HDR_FONT); card.setTextDatum(textdatum_t::top_right); card.setTextColor(Col::DIM, Col::BG);
-    card.drawString(T("tocca un fumetto per spostarlo", "tap a bubble to move it"), CARD_W - 10, 12);
+    drawMyCall();
     int w = (CARD_W - 24) / 2;
     drawStationColumn(0, 8, w);
     drawStationColumn(1, 16 + w, w);
@@ -479,6 +528,7 @@ static void drawCard() {
   card.fillRoundRect(80, 6, pw, 28, 8, pc);
   card.setTextDatum(textdatum_t::middle_center); card.setTextColor(Col::BG, pc);
   card.drawString(ph, 80 + pw / 2, 20);
+  drawMyCall();
   drawStationCard(0, 44);
   drawStationCard(1, 282);
   // legenda e suggerimento
@@ -518,10 +568,41 @@ static void drawBar() {
   button(B_CHAN, x, y, w, h, langEn() ? CH_EN[S.micChan] : CH_IT[S.micChan]); next();
   button(B_NEWQSO, x, y, w, h, T("Nuovo QSO", "New QSO")); next();
   button(B_CLEAR, x, y, w, h, T("Pulisci", "Clear")); next();
-  button(B_CALL, x, y, w, h, S.callsign.length() ? S.callsign.c_str() : T("Mio nom.", "My call")); next();
+  button(B_SAVE, x, y, w, h, T("Salva QSO", "Save QSO")); next();
   button(B_BRIGHT, x, y, w, h, T("Lumin.", "Bright")); next();
   button(B_ROT, x, y, w, h, S.rotMode == 0 ? T("Rot. Auto", "Rot. Auto") : (S.rotMode == 1 ? T("Orizz.", "Landsc.") : T("Vert.", "Portrait"))); next();
   button(B_LANG, x, y, w, h, langEn() ? "EN" : "IT");
+}
+
+// v0.3: salva il QSO in un file di testo sulla SD: solo chi trasmette e il testo
+// decodificato (niente percentuali, toni, velocita'). Una riga per passaggio.
+static void saveQso() {
+  if (!S.sdOk) { setStatus(T("SD non trovata: impossibile salvare", "No SD card: cannot save"), Col::ERR); return; }
+  if (br.count == 0) { setStatus(T("Niente da salvare", "Nothing to save"), Col::WARN); return; }
+  if (!SD.exists("/cwsense")) SD.mkdir("/cwsense");
+  char path[64];
+  auto dt = M5.Rtc.getDateTime();
+  bool rtcOk = M5.Rtc.isEnabled() && dt.date.year >= 2024;
+  if (rtcOk) snprintf(path, sizeof(path), "/cwsense/qso_%04d%02d%02d_%02d%02d.txt", dt.date.year, dt.date.month, dt.date.date, dt.time.hours, dt.time.minutes);
+  else {
+    int n = 1;
+    do { snprintf(path, sizeof(path), "/cwsense/qso_%03d.txt", n++); } while (SD.exists(path) && n < 999);
+  }
+  File f = SD.open(path, FILE_WRITE);
+  if (!f) { setStatus(T("Errore di scrittura su SD", "SD write error"), Col::ERR); return; }
+  if (rtcOk) f.printf("CW Sense - %02d/%02d/%04d %02d:%02d\n\n", dt.date.date, dt.date.month, dt.date.year, dt.time.hours, dt.time.minutes);
+  for (int i = 0; i < br.count; i++) {
+    brain::Msg &g = br.at(i);
+    if (g.divider || g.qsoStart) f.print("\n--- nuovo QSO / new QSO ---\n\n");
+    if (g.divider || g.nw == 0) continue;
+    const char *who = g.speaker[0] ? g.speaker : (g.side >= 0 && br.st[g.side].call.n ? br.st[g.side].call.v : "?");
+    f.printf("%s: ", who);
+    for (int j = 0; j < g.nw; j++) f.printf(j ? " %s" : "%s", g.w[j].t);
+    f.print("\n");
+  }
+  f.close();
+  char m[96]; snprintf(m, sizeof(m), "%s %s", T("Salvato:", "Saved:"), path);
+  setStatus(m, Col::OK);
 }
 
 static void drawMain() {
@@ -599,6 +680,7 @@ static void mainTouch(const TouchDetail &t) {
     if (inChat) { dragY0 = t.y; dragScroll0 = chatScroll; return; }
     dragY0 = -1;
     int id = btnHit(t.x, t.y);
+    if (id < 0 && myCallX >= 0 && t.x >= myCallX && t.x < myCallX + myCallW && t.y >= myCallY && t.y < myCallY + 28) id = B_CALL;
     switch (id) {
       case B_LISTEN: if (audio::source() == audio::SRC_MIC) stopAll(); else startListen(); drawTopBar(); drawBar(); break;
       case B_DEMO: if (audio::source() == audio::SRC_DEMO) stopAll(); else startDemo(); drawTopBar(); drawBar(); break;
@@ -612,6 +694,7 @@ static void mainTouch(const TouchDetail &t) {
       case B_NEWQSO: br.newQso(); chatScroll = 0; break;
       case B_CLEAR: br.reset(); chatScroll = 0; break;
       case B_CALL: strlcpy(kpBuf, S.callsign.c_str(), sizeof(kpBuf)); screen = SCR_KEYPAD; drawKeypad(); break;
+      case B_SAVE: saveQso(); drawTopBar(); break;
       case B_BRIGHT: {
         static const uint8_t L[5] = {3, 26, 64, 140, 255};
         int i = 0; while (i < 5 && L[i] <= S.bright + 1) i++;
@@ -629,7 +712,8 @@ static void mainTouch(const TouchDetail &t) {
     if (dragged) {
       chatScroll = dragScroll0 + dy;
       if (chatScroll < 0) chatScroll = 0;
-      if (chatScroll > 20000) chatScroll = 20000;
+      int maxScroll = chatTotalH - CHAT_H; if (maxScroll < 0) maxScroll = 0;
+      if (chatScroll > maxScroll) chatScroll = maxScroll;
       chatDrawnVer = 0xFFFFFFFF;
     }
     return;
@@ -720,14 +804,31 @@ static void makeSprites() {
   if (!sprOk) Serial.println("[ui] sprite non creati: memoria insufficiente");
 }
 
+// v0.3: immagine d'avvio (splash_image.h) proposta all'utente e approvata: cervello come
+// rete neurale, Morse "DE IU1OLR" in ingresso e testo decodificato in uscita. Sotto,
+// sottotitolo nella lingua scelta e versione/data di compilazione (cambiano a ogni build).
 static void drawSplash() {
   D.fillScreen(Col::BG);
-  textAt(APP_NAME, SW / 2, SH / 2 - 70, &fonts::FreeSansBold24pt7b, Col::ACCENT, Col::BG, textdatum_t::middle_center);
-  textAt(T("Decodifica CW intelligente dal microfono", "Smart CW decoding from the microphone"), SW / 2, SH / 2 - 10,
-         &fonts::FreeSans12pt7b, Col::TEXT, Col::BG, textdatum_t::middle_center);
-  textAt("IU1OLR", SW / 2, SH / 2 + 34, &fonts::FreeSansBold12pt7b, Col::ACCENT2, Col::BG, textdatum_t::middle_center);
+  int yTxt;
+  if (SW > SH) { D.drawJpg(kSplashJpg, kSplashJpgLen, 0, 0); yTxt = SH - 22; }
+  else {   // verticale: immagine ridotta alla larghezza dello schermo
+    float k = (float) SW / 1280.0f;
+    D.drawJpg(kSplashJpg, kSplashJpgLen, 0, 380, SW, (int) (720 * k), 0, 0, k, 0.0f);
+    yTxt = 380 + (int) (720 * k) + 60;
+  }
+  D.setTextSize(1);
+  D.setFont(&fonts::FreeSans12pt7b); D.setTextColor(Col::DIM); D.setTextDatum(textdatum_t::middle_center);
+  const char *sub = T("Decodifica CW intelligente dal microfono  -  IU1OLR", "Smart CW decoding from the microphone  -  IU1OLR");
   char ver[64]; snprintf(ver, sizeof(ver), "v%s  -  build %s %.5s", APP_VERSION, BUILD_DATE, BUILD_TIME);
-  textAt(ver, SW - 20, SH - 16, &fonts::FreeSansBold12pt7b, Col::CALL, Col::BG, textdatum_t::bottom_right);
+  if (SW > SH) {
+    D.drawString(sub, 380, yTxt);
+    D.setFont(&fonts::FreeSansBold12pt7b); D.setTextColor(Col::CALL); D.setTextDatum(textdatum_t::middle_right);
+    D.drawString(ver, SW - 20, yTxt);
+  } else {
+    D.drawString(sub, SW / 2, yTxt);
+    D.setFont(&fonts::FreeSansBold12pt7b); D.setTextColor(Col::CALL);
+    D.drawString(ver, SW / 2, yTxt + 44);
+  }
 }
 
 void setup() {
@@ -758,7 +859,7 @@ void setup() {
   dec.begin(8000.0f, 700.0f, 20);
   applyDecoderSettings();
   setStatus(S.sdOk ? T("Pronto", "Ready") : T("SD non trovata: impostazioni di default", "No SD card: default settings"), S.sdOk ? Col::DIM : Col::WARN);
-  delay(1200);
+  delay(2200);   // v0.3: un po' di piu' per vedere la schermata d'avvio
 
   touchQ = xQueueCreate(32, sizeof(TouchDetail));
   xTaskCreatePinnedToCore(touchTask, "touch", 4096, nullptr, 2, nullptr, 1);
