@@ -27,9 +27,6 @@ Progetto di IU1OLR. Nasce dall'esperienza di **OLR Suite Tab5** (CW Assist) e **
 - Impostazioni su SD in `/cwsense.txt`. Nominativo e lingua si leggono anche da `/suite_config.txt` della OLR Suite, senza mai modificarlo.
 
 ## Installazione
-Nella cartella [`releases`](releases) c'è `CWSense_Tab5_v0.2.bin`: solo l'applicazione, da installare dalla SD con **M5Launcher**.
-
-## Installazione
 - **Dal browser**: web flasher IU1OLR → https://paoloiu1olr.github.io/iu1olr-firmware/
 - **M5Launcher**: nella cartella [`releases`](releases) c'è `CWSense_Tab5_v0.4.bin` (solo l'applicazione), da copiare sulla SD.
 - **esptool / M5Burner**: nella cartella [`bin`](bin) c'è l'immagine completa `CWSense_Tab5_v0.4_merged.bin` (da scrivere all'indirizzo 0x0).
