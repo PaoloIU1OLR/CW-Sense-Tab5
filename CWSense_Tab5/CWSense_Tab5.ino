@@ -30,6 +30,9 @@
 //       scorrimento della chat; tasto "Salva" che scrive il QSO in un file di testo su SD
 //       (/cwsense/qso_AAAAMMGG_HHMM.txt, solo chi trasmette e il testo); il proprio
 //       nominativo si imposta toccandolo nella scheda del QSO (non piu' nei tasti).
+//   0.4 (11/12/2026) tasto "Vista Chat / Vista Testo": la chat a fumetti si puo'
+//       disattivare (nelle chiamate rapide i passaggi si incrociano); in vista testo il
+//       QSO scorre come in un decoder classico, con le stesse deduzioni.
 // =============================================================================
 #include <M5Unified.h>
 #include <Wire.h>   // citate qui perche' PlatformIO colleghi le librerie del core usate da M5GFX/M5Unified
@@ -67,7 +70,7 @@ static int btnHit(int x, int y) {
 }
 
 enum BtnId {
-  B_LISTEN = 1, B_DEMO, B_TONE, B_SENS, B_GAIN, B_CHAN, B_NEWQSO, B_CLEAR, B_CALL, B_LANG, B_BRIGHT, B_DOWN, B_ROT, B_SAVE,
+  B_LISTEN = 1, B_DEMO, B_TONE, B_SENS, B_GAIN, B_CHAN, B_NEWQSO, B_CLEAR, B_CALL, B_LANG, B_BRIGHT, B_DOWN, B_ROT, B_SAVE, B_VIEW,
   B_KEY0 = 100, B_KDEL = 200, B_KOK, B_KCANCEL,
 };
 
@@ -341,8 +344,61 @@ static void drawDivider(int y, const char *txt) {
   chat.drawString(txt, CHAT_W / 2, y + 17);
 }
 
+// v0.3: barra di scorrimento (quanto c'e' sopra e sotto quello che si vede) e tasto
+// "v" per tornare in fondo. v0.4: in comune tra vista a chat e vista testo.
+static void drawScrollUi(int total) {
+  chatTotalH = total;
+  if (total > CHAT_H) {
+    int barH = CHAT_H * CHAT_H / total; if (barH < 30) barH = 30;
+    int maxScroll = total - CHAT_H;
+    int sc = chatScroll > maxScroll ? maxScroll : chatScroll;
+    int barY = (CHAT_H - barH) - (int) ((long) (CHAT_H - barH) * sc / maxScroll);
+    chat.fillRoundRect(CHAT_W - 6, 2, 4, CHAT_H - 4, 2, Col::PANEL);
+    chat.fillRoundRect(CHAT_W - 6, barY, 4, barH, 2, Col::DIM);
+  }
+  if (chatScroll > 0) {   // si sta guardando il passato: tasto per tornare in fondo
+    chat.fillRoundRect(CHAT_W - 70, CHAT_H - 62, 56, 50, 12, Col::ACCENT_D);
+    chat.setFont(&fonts::FreeSansBold12pt7b); chat.setTextDatum(textdatum_t::middle_center); chat.setTextColor(Col::TEXT, Col::ACCENT_D);
+    chat.drawString("v", CHAT_W - 42, CHAT_H - 38);
+  }
+}
+
+// v0.4: vista testo (richiesta dell'utente: nelle chiamate rapide i passaggi delle due
+// stazioni si incrociano e i fumetti diventano confusi). Testo decodificato di seguito,
+// come un decoder classico: ogni passaggio su una riga nuova, parole colorate e
+// correzioni sottolineate come nella chat, senza fumetti ne' assegnazione alle stazioni.
+// Le deduzioni (scheda del QSO) restano attive.
+static void drawTextView() {
+  chat.fillScreen(Col::BG);
+  nHits = 0;
+  const int maxW = CHAT_W - 40;
+  int total = 6, tw;
+  for (int i = 0; i < br.count; i++) {
+    brain::Msg &g = br.at(i);
+    total += (g.divider || g.qsoStart) ? 34 : 0;
+    if (!g.divider) total += layoutText(g, 0, 0, maxW, false, &tw, 0) * LINE_H + 6;
+  }
+  int y = CHAT_H - 6 + chatScroll;
+  for (int i = br.count - 1; i >= 0 && y > 0; i--) {
+    brain::Msg &g = br.at(i);
+    if (!g.divider) {
+      int h = layoutText(g, 0, 0, maxW, false, &tw, 0) * LINE_H + 6;
+      y -= h;
+      if (y < CHAT_H) layoutText(g, 16, y, maxW, true, &tw, Col::BG);
+    }
+    if (g.divider || g.qsoStart) { y -= 34; if (y < CHAT_H) drawDivider(y, T("nuovo QSO", "new QSO")); }
+  }
+  if (br.count == 0) {
+    chat.setFont(&fonts::FreeSans12pt7b); chat.setTextDatum(textdatum_t::middle_center); chat.setTextColor(Col::DIM, Col::BG);
+    chat.drawString(T("Premi Ascolta e avvicina il Tab5 all'altoparlante della radio.", "Press Listen and hold the Tab5 near the radio's speaker."), CHAT_W / 2, CHAT_H / 2);
+  }
+  drawScrollUi(total);
+  chat.pushSprite(CHAT_X, CHAT_Y);
+}
+
 static void drawChat() {
   if (!sprOk) return;
+  if (!S.chatView) { drawTextView(); return; }
   chat.fillScreen(Col::BG);
   nHits = 0;
   int y = CHAT_H - 6 + chatScroll;
@@ -396,25 +452,9 @@ static void drawChat() {
     chat.drawString(T("Premi Ascolta e avvicina il Tab5 all'altoparlante della radio,", "Press Listen and hold the Tab5 near the radio's speaker,"), CHAT_W / 2, CHAT_H / 2 - 20);
     chat.drawString(T("oppure prova la Demo.", "or try the Demo."), CHAT_W / 2, CHAT_H / 2 + 14);
   }
-  // v0.3: barra di scorrimento (quanto c'e' sopra e sotto quello che si vede)
-  {
-    int total = 6;
-    for (int i = 0; i < br.count; i++) { int tw2; total += bubbleHeight(br.at(i), &tw2) + BUB_GAP; }
-    chatTotalH = total;
-    if (total > CHAT_H) {
-      int barH = CHAT_H * CHAT_H / total; if (barH < 30) barH = 30;
-      int maxScroll = total - CHAT_H;
-      int sc = chatScroll > maxScroll ? maxScroll : chatScroll;
-      int barY = (CHAT_H - barH) - (int) ((long) (CHAT_H - barH) * sc / maxScroll);
-      chat.fillRoundRect(CHAT_W - 6, 2, 4, CHAT_H - 4, 2, Col::PANEL);
-      chat.fillRoundRect(CHAT_W - 6, barY, 4, barH, 2, Col::DIM);
-    }
-  }
-  if (chatScroll > 0) {   // si sta guardando il passato: tasto per tornare in fondo
-    chat.fillRoundRect(CHAT_W - 70, CHAT_H - 62, 56, 50, 12, Col::ACCENT_D);
-    chat.setFont(&fonts::FreeSansBold12pt7b); chat.setTextDatum(textdatum_t::middle_center); chat.setTextColor(Col::TEXT, Col::ACCENT_D);
-    chat.drawString("v", CHAT_W - 42, CHAT_H - 38);
-  }
+  int total = 6;
+  for (int i = 0; i < br.count; i++) { int tw2; total += bubbleHeight(br.at(i), &tw2) + BUB_GAP; }
+  drawScrollUi(total);
   chat.pushSprite(CHAT_X, CHAT_Y);
 }
 
@@ -547,7 +587,7 @@ static void drawCard() {
 static void drawBar() {
   D.fillRect(0, BAR_Y - 4, SW, SH - BAR_Y + 4, Col::BG);
   btnReset();
-  const int n = 12, gap = 6;
+  const int n = 13, gap = 6;
   int perRow = (n + BAR_ROWS - 1) / BAR_ROWS;
   int w = (SW - 12 - gap * (perRow - 1)) / perRow, x = 6, h = BAR_H - 6, y = BAR_Y;
   int col = 0;
@@ -563,12 +603,14 @@ static void drawBar() {
   button(B_SENS, x, y, w, h, t); next();
   snprintf(t, sizeof(t), T("Mic x%d", "Mic x%d"), S.micMag);
   button(B_GAIN, x, y, w, h, t); next();
-  static const char *CH_IT[4] = {"Mic migliore", "Mic sinistro", "Mic destro", "Mic entrambi"};
-  static const char *CH_EN[4] = {"Best mic", "Left mic", "Right mic", "Both mics"};
+  // v0.4: etichette piu' corte (13 tasti in una riga in orizzontale)
+  static const char *CH_IT[4] = {"Mic migl.", "Mic sin.", "Mic des.", "Mic L+R"};
+  static const char *CH_EN[4] = {"Best mic", "Left mic", "Right mic", "Mic L+R"};
   button(B_CHAN, x, y, w, h, langEn() ? CH_EN[S.micChan] : CH_IT[S.micChan]); next();
   button(B_NEWQSO, x, y, w, h, T("Nuovo QSO", "New QSO")); next();
   button(B_CLEAR, x, y, w, h, T("Pulisci", "Clear")); next();
   button(B_SAVE, x, y, w, h, T("Salva QSO", "Save QSO")); next();
+  button(B_VIEW, x, y, w, h, S.chatView ? T("Vista Chat", "Chat") : T("Vista Testo", "Text"), !S.chatView); next();
   button(B_BRIGHT, x, y, w, h, T("Lumin.", "Bright")); next();
   button(B_ROT, x, y, w, h, S.rotMode == 0 ? T("Rot. Auto", "Rot. Auto") : (S.rotMode == 1 ? T("Orizz.", "Landsc.") : T("Vert.", "Portrait"))); next();
   button(B_LANG, x, y, w, h, langEn() ? "EN" : "IT");
@@ -695,6 +737,7 @@ static void mainTouch(const TouchDetail &t) {
       case B_CLEAR: br.reset(); chatScroll = 0; break;
       case B_CALL: strlcpy(kpBuf, S.callsign.c_str(), sizeof(kpBuf)); screen = SCR_KEYPAD; drawKeypad(); break;
       case B_SAVE: saveQso(); drawTopBar(); break;
+      case B_VIEW: S.chatView = !S.chatView; markDirty(); chatScroll = 0; chatDrawnVer = 0xFFFFFFFF; drawBar(); break;
       case B_BRIGHT: {
         static const uint8_t L[5] = {3, 26, 64, 140, 255};
         int i = 0; while (i < 5 && L[i] <= S.bright + 1) i++;

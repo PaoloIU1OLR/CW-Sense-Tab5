@@ -18,7 +18,7 @@ struct TouchDetail {
 };
 
 #define APP_NAME    "CW Sense"
-#define APP_VERSION "0.3"   // da alzare a ogni versione consegnata
+#define APP_VERSION "0.4"   // da alzare a ogni versione consegnata
 
 // Data di compilazione in formato italiano: si aggiorna da sola a ogni build.
 static const char *buildDateIt() {

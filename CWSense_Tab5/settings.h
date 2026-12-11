@@ -23,6 +23,7 @@ struct AppSettings {
   bool demoSound = true;    // la demo si sente dall'altoparlante
   uint8_t bright = 140;
   uint8_t rotMode = 0;      // 0 = automatica (giroscopio), 1 = orizzontale, 2 = verticale
+  bool chatView = true;     // v0.4: true = chat a fumetti, false = testo di seguito
 };
 
 static AppSettings S;
@@ -56,6 +57,7 @@ static void appKV(const String &k, const String &v) {
   else if (k == "DEMOSND") S.demoSound = v.toInt() != 0;
   else if (k == "BRIGHT") S.bright = (uint8_t) constrain(v.toInt(), 3, 255);
   else if (k == "ROT") S.rotMode = (uint8_t) constrain(v.toInt(), 0, 2);
+  else if (k == "CHATVIEW") S.chatView = v.toInt() != 0;
 }
 
 inline void settingsLoad() {
@@ -78,8 +80,8 @@ inline bool settingsSave() {
   f.printf("# CW Sense %s - impostazioni / settings\n", APP_VERSION);
   if (S.callsign.length()) f.printf("CALL=%s\n", S.callsign.c_str());
   if (S.lang >= 0) f.printf("LANG=%s\n", S.lang == 1 ? "EN" : "IT");
-  f.printf("TONE=%u\nSENS=%u\nMICMAG=%u\nMICCH=%u\nDEMOSND=%d\nBRIGHT=%u\nROT=%u\n",
-           S.toneSel, S.sens, S.micMag, S.micChan, S.demoSound ? 1 : 0, S.bright, S.rotMode);
+  f.printf("TONE=%u\nSENS=%u\nMICMAG=%u\nMICCH=%u\nDEMOSND=%d\nBRIGHT=%u\nROT=%u\nCHATVIEW=%d\n",
+           S.toneSel, S.sens, S.micMag, S.micChan, S.demoSound ? 1 : 0, S.bright, S.rotMode, S.chatView ? 1 : 0);
   f.close();
   SD.remove(APP_CFG_PATH);
   return SD.rename(tmp, APP_CFG_PATH);
